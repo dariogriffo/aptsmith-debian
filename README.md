@@ -46,8 +46,10 @@ publishes. armel is not built (upstream has no build for it).
   bookworm, resolute and sid, builds and signs a small repository with a
   throwaway key, checks the signatures with `gpgv`, and apt installs a
   package from it. Foreign architectures run under QEMU, in the suite's own
-  image where one exists; otherwise (loong64, which has no images; i386 on
-  Ubuntu; riscv64 on bookworm) as a foreign architecture in the amd64 image.
+  image where one exists; otherwise (loong64, which has no images; i386,
+  whose containers have no DNS on GitHub's runners; riscv64 on bookworm) as
+  a foreign architecture in the amd64 image. s390x skips bookworm, which has
+  no s390x image.
 
 ## Install / Update
 

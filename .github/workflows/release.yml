@@ -57,11 +57,12 @@ jobs:
   # the signature with gpgv, and have apt install a package from that
   # repository.
   #
-  # Where the suite has an image for the arch, the test runs in it under QEMU
-  # and apt resolves the package's real Depends. Otherwise (loong64, which has
-  # no images; i386 on Ubuntu; riscv64 on bookworm) the package goes into the
-  # amd64 image as a foreign architecture: gpg and gpgv are Multi-Arch:
-  # foreign, so the amd64 ones satisfy it, and QEMU runs the static binary.
+  # Where the suite has an image for the arch, the test runs in it under QEMU.
+  # Otherwise (loong64, which has no images; riscv64 on bookworm) the
+  # package goes into the amd64 image as a foreign architecture: gpg and gpgv
+  # are Multi-Arch: foreign, so the amd64 ones satisfy them, and QEMU runs the
+  # static binary. i386 is always foreign: DNS fails inside i386 containers
+  # on GitHub's runners.
   smoke:
     name: Smoke test (${{ matrix.arch }}, ${{ matrix.image }})
     needs: build-aptsmith
@@ -71,6 +72,13 @@ jobs:
         # keep in step with ARCHES in build_debian.sh
         arch: ${{ fromJSON(inputs.architecture == 'all' && '["amd64","arm64","armhf","i386","loong64","ppc64el","riscv64","s390x"]' || format('["{0}"]', inputs.architecture)) }}
         image: ['ubuntu:jammy', 'debian:bookworm', 'ubuntu:resolute', 'debian:sid']
+        # debian:bookworm has no s390x image, and as a foreign arch libc6:s390x
+        # must match the amd64 libc6 exactly, which breaks whenever a security
+        # update reaches amd64 first. Its floor (glibc 2.17) is far below every
+        # suite; it is tested on the other three.
+        exclude:
+          - arch: s390x
+            image: 'debian:bookworm'
     runs-on: ubuntu-latest
     steps:
       - name: Download packages
@@ -89,7 +97,6 @@ jobs:
             amd64)   platform=linux/amd64 ;;
             arm64)   platform=linux/arm64 ;;
             armhf)   platform=linux/arm/v7 ;;
-            i386)    platform=linux/386 ;;
             ppc64el) platform=linux/ppc64le ;;
             riscv64) platform=linux/riscv64 ;;
             s390x)   platform=linux/s390x ;;
@@ -104,14 +111,10 @@ jobs:
           echo "Running $mode on $platform"
           timeout 1500 docker run --rm --platform "$platform" -v "$PWD/debs:/debs:ro" ${{ matrix.image }} bash -euc '
             export DEBIAN_FRONTEND=noninteractive
+            if [ "'"$mode"'" = foreign ]; then dpkg --add-architecture ${{ matrix.arch }}; fi
             apt-get update -qq
             apt-get install -y -qq gpg gpgv gpg-agent >/dev/null
-            if [ "'"$mode"'" = native ]; then
-              apt-get install -y -qq /debs/aptsmith_*_${{ matrix.arch }}.deb >/dev/null
-            else
-              dpkg --add-architecture ${{ matrix.arch }}
-              dpkg -i /debs/aptsmith_*_${{ matrix.arch }}.deb >/dev/null
-            fi
+            apt-get install -y -qq /debs/aptsmith_*_${{ matrix.arch }}.deb >/dev/null
             [ "$(dpkg-query -W -f "\${Architecture}" aptsmith)" = "${{ matrix.arch }}" ]
             aptsmith --version | grep -qx "aptsmith ${{ inputs.aptsmith_version }}"
             export GNUPGHOME=$(mktemp -d)
