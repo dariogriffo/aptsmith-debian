@@ -1,0 +1,23 @@
+Package: aptsmith
+Version: aptsmith_VERSION-BUILD_VERSION~griffo
+Architecture: SUPPORTED_ARCHITECTURES
+Maintainer: Dario Griffo <dariogriffo@gmail.com>
+Section: utils
+Priority: optional
+Homepage: https://github.com/dariogriffo/aptsmith
+Depends: gpg, gpgvEXTRA_DEPENDS
+Description: fast replacement for reprepro's repository build and signing
+ aptsmith builds and signs an apt repository, as reprepro does, but much
+ faster. It reads the same conf/, keeps the same layout (conf/, db/, dists/,
+ pool/) and accepts the same commands and flags: includedeb, includedsc,
+ export, list, listfilter, removesrc, removematched and pull. What it
+ publishes in dists/ and pool/ is identical to what reprepro publishes.
+ .
+ It keeps an in-memory model and a file cache, so it only reads what
+ changed: on a copy of the deb.griffo.io mirror a full rebuild took 193 s
+ against reprepro's 1721 s. "aptsmith import" takes over a tree that
+ reprepro published; "aptsmith compare" checks two published trees.
+ .
+ It is not a full reprepro: there are no update rules from remote mirrors,
+ no incoming queue and no .changes processing. Signing uses the SignWith:
+ key from conf/distributions through gpg.

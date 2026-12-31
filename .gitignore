@@ -1,0 +1,20 @@
+# .deb Packages
+*.deb
+
+# Source packages
+*.dsc
+*.orig.tar.gz
+*.debian.tar.xz
+*.buildinfo
+*.changes
+
+# Downloaded / extracted upstream release artifacts
+aptsmith-linux-*/
+aptsmith-linux-*.tar.gz
+aptsmith-[0-9]*/
+/usr/
+/DEBIAN/
+/t/
+
+.idea/*
+.DS_Store

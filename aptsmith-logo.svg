@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="aptsmith">
+  <rect width="128" height="128" rx="24" fill="#1f2430"/>
+  <path d="M42 30h44l-8 14H50z" fill="#d70a53"/>
+  <rect x="56" y="18" width="16" height="12" rx="2" fill="#d70a53"/>
+  <path d="M22 62h84c0 10-8 16-20 16H76v12h12v10H40V90h12V78H42c-12 0-20-6-20-16z" fill="#c9ced8"/>
+  <path d="M22 62h84" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+</svg>

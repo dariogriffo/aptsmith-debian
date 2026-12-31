@@ -1,0 +1,184 @@
+name: Build aptsmith for Debian and Ubuntu
+
+on:
+  workflow_dispatch:
+    inputs:
+      aptsmith_version:
+        description: The aptsmith version to package (e.g. 1.2.0).
+        type: string
+        required: true
+      build_version:
+        description: The build (packaging) version.
+        type: string
+        required: true
+      architecture:
+        description: Architecture to build (one of them, or 'all')
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'amd64'
+          - 'arm64'
+          - 'armhf'
+          - 'i386'
+          - 'loong64'
+          - 'ppc64el'
+          - 'riscv64'
+          - 's390x'
+
+permissions:
+  contents: write
+
+jobs:
+  build-aptsmith:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout aptsmith-debian
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Validate upstream license permits paid distribution
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./validate_license.sh ${{ inputs.aptsmith_version }}
+
+      - name: Build aptsmith
+        run: ./build_debian.sh ${{ inputs.aptsmith_version }} ${{ inputs.build_version }} ${{ inputs.architecture }}
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: artifact
+          path: aptsmith_*.deb
+
+  # Install every package on the oldest and newest suites, build and sign a
+  # small repository with it using a throwaway key (a minimal reprepro conf
+  # and a plain "includedeb", as a reprepro user would write them), check
+  # the signature with gpgv, and have apt install a package from that
+  # repository.
+  #
+  # Where the suite has an image for the arch, the test runs in it under QEMU
+  # and apt resolves the package's real Depends. Otherwise (loong64, which has
+  # no images; i386 on Ubuntu; riscv64 on bookworm) the package goes into the
+  # amd64 image as a foreign architecture: gpg and gpgv are Multi-Arch:
+  # foreign, so the amd64 ones satisfy it, and QEMU runs the static binary.
+  smoke:
+    name: Smoke test (${{ matrix.arch }}, ${{ matrix.image }})
+    needs: build-aptsmith
+    strategy:
+      fail-fast: false
+      matrix:
+        # keep in step with ARCHES in build_debian.sh
+        arch: ${{ fromJSON(inputs.architecture == 'all' && '["amd64","arm64","armhf","i386","loong64","ppc64el","riscv64","s390x"]' || format('["{0}"]', inputs.architecture)) }}
+        image: ['ubuntu:jammy', 'debian:bookworm', 'ubuntu:resolute', 'debian:sid']
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: artifact
+          path: debs
+
+      - name: Set up QEMU
+        if: matrix.arch != 'amd64' && matrix.arch != 'i386'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+
+      - name: Install and run
+        run: |
+          case "${{ matrix.arch }}" in
+            amd64)   platform=linux/amd64 ;;
+            arm64)   platform=linux/arm64 ;;
+            armhf)   platform=linux/arm/v7 ;;
+            i386)    platform=linux/386 ;;
+            ppc64el) platform=linux/ppc64le ;;
+            riscv64) platform=linux/riscv64 ;;
+            s390x)   platform=linux/s390x ;;
+            *)       platform="" ;;
+          esac
+          if [ -n "$platform" ] && docker pull -q --platform "$platform" ${{ matrix.image }}; then
+            mode=native
+          else
+            mode=foreign; platform=linux/amd64
+            docker pull -q --platform linux/amd64 ${{ matrix.image }}
+          fi
+          echo "Running $mode on $platform"
+          timeout 1500 docker run --rm --platform "$platform" -v "$PWD/debs:/debs:ro" ${{ matrix.image }} bash -euc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq gpg gpgv gpg-agent >/dev/null
+            if [ "'"$mode"'" = native ]; then
+              apt-get install -y -qq /debs/aptsmith_*_${{ matrix.arch }}.deb >/dev/null
+            else
+              dpkg --add-architecture ${{ matrix.arch }}
+              dpkg -i /debs/aptsmith_*_${{ matrix.arch }}.deb >/dev/null
+            fi
+            [ "$(dpkg-query -W -f "\${Architecture}" aptsmith)" = "${{ matrix.arch }}" ]
+            aptsmith --version | grep -qx "aptsmith ${{ inputs.aptsmith_version }}"
+            export GNUPGHOME=$(mktemp -d)
+            gpg --batch --quiet --passphrase "" --quick-gen-key "ci <ci@example.invalid>" ed25519 sign never
+            fpr=$(gpg --list-secret-keys --with-colons | awk -F: "/^fpr/ {print \$10; exit}")
+            mkdir -p /repo/conf /pkg/DEBIAN
+            printf "Codename: ci\nArchitectures: source amd64 arm64 armhf i386 loong64 ppc64el riscv64 s390x\nComponents: main\nSignWith: %s\n" "$fpr" > /repo/conf/distributions
+            printf "Package: hello-ci\nVersion: 1.0\nSection: misc\nPriority: optional\nArchitecture: all\nMaintainer: ci <ci@example.invalid>\nDescription: ci\n" > /pkg/DEBIAN/control
+            dpkg-deb -b /pkg /hello-ci_1.0_all.deb >/dev/null
+            aptsmith -b /repo includedeb ci /hello-ci_1.0_all.deb
+            aptsmith -b /repo list ci | grep -q "hello-ci 1.0"
+            gpg --export "$fpr" > /ci.gpg
+            gpgv --keyring /ci.gpg /repo/dists/ci/InRelease
+            gpgv --keyring /ci.gpg /repo/dists/ci/Release.gpg /repo/dists/ci/Release
+            echo "deb [signed-by=/ci.gpg] file:/repo ci main" > /etc/apt/sources.list.d/ci.list
+            apt-get update -qq
+            apt-get install -y -qq hello-ci >/dev/null
+            [ "$(dpkg-query -W -f "\${Version}" hello-ci)" = 1.0 ]
+            echo "ok ('"$mode"') on $(. /etc/os-release; echo $PRETTY_NAME) ${{ matrix.arch }}"'
+
+  build-src:
+    name: Build Source Packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout aptsmith-debian
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install dpkg-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dpkg-dev devscripts wget ca-certificates
+
+      - name: Build source packages
+        run: ./build_src.sh ${{ inputs.aptsmith_version }} ${{ inputs.build_version }}
+
+      - name: Upload Source Artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: source-artifact
+          path: |
+            aptsmith_*.dsc
+            aptsmith_*.orig.tar.gz
+            aptsmith_*.debian.tar.xz
+
+  release-aptsmith:
+    name: Release aptsmith for Debian and Ubuntu
+    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    needs: [build-aptsmith, smoke, build-src]
+    steps:
+      - name: Download binary artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: artifact
+
+      - name: Download source artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: source-artifact
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          draft: false
+          files: |
+            aptsmith_*.deb
+            aptsmith_*.dsc
+            aptsmith_*.orig.tar.gz
+            aptsmith_*.debian.tar.xz
+          name: ${{ inputs.aptsmith_version }}+${{ inputs.build_version }}
+          tag_name: ${{ inputs.aptsmith_version }}+${{ inputs.build_version }}
+          fail_on_unmatched_files: true

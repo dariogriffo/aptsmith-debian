@@ -1,0 +1,65 @@
+#!/usr/bin/make -f
+# Repackage upstream's static release build for the host architecture.
+# Nothing is compiled: the binary comes from aptsmith-<ver>-linux-<arch>.tar.gz
+# of the release named in debian/changelog, checked against its .sha256.
+
+include /usr/share/dpkg/architecture.mk
+
+APTSMITH_VERSION := $(shell dpkg-parsechangelog -S Version | sed 's/[-~].*//')
+
+# Upstream names its assets with Debian's architecture names.
+ARCHES   := amd64 arm64 armhf i386 loong64 ppc64el riscv64 s390x
+UP_HOST  := $(filter $(DEB_HOST_ARCH),$(ARCHES))
+ASSET    := aptsmith-$(APTSMITH_VERSION)-linux-$(UP_HOST).tar.gz
+URL      := https://github.com/dariogriffo/aptsmith/releases/download/v$(APTSMITH_VERSION)
+PKG      := debian/aptsmith
+DOC      := $(PKG)/usr/share/doc/aptsmith
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+
+override_dh_auto_build:
+	@if [ -z "$(UP_HOST)" ]; then \
+		echo "Unsupported architecture $(DEB_HOST_ARCH): aptsmith-debian ships $(ARCHES)" >&2; \
+		exit 1; \
+	fi
+	mkdir -p aptsmith-linux
+	wget -q "$(URL)/$(ASSET)" -O "aptsmith-linux/$(ASSET)"
+	wget -q "$(URL)/$(ASSET).sha256" -O "aptsmith-linux/$(ASSET).sha256"
+	cd aptsmith-linux && sha256sum -c --quiet "$(ASSET).sha256"
+	tar -xzf "aptsmith-linux/$(ASSET)" -C aptsmith-linux --strip-components=1
+	test -f aptsmith-linux/aptsmith || { echo "Unexpected tarball layout: aptsmith not found" >&2; exit 1; }
+
+override_dh_auto_install:
+	install -D -m 755 aptsmith-linux/aptsmith $(PKG)/usr/bin/aptsmith
+	install -D -m 644 aptsmith-linux/real-compare.sh $(DOC)/examples/real-compare.sh
+
+override_dh_installchangelogs:
+	dh_installchangelogs aptsmith-linux/CHANGELOG.md
+
+override_dh_auto_test:
+
+# Upstream's Rust build is shipped as-is (already stripped). Every arch is
+# static except s390x, linked against glibc 2.17: that floor is set here
+# rather than by dh_shlibdeps, which would need the s390x libc6 installed
+# when cross-building. gpg and gpgv are in debian/control.
+override_dh_strip:
+
+override_dh_dwz:
+
+override_dh_shlibdeps:
+
+# No shared libraries in the package.
+override_dh_makeshlibs:
+
+override_dh_gencontrol:
+ifeq ($(DEB_HOST_ARCH),s390x)
+	dh_gencontrol -- "-Vaptsmith:Depends=libc6 (>= 2.17)"
+else
+	dh_gencontrol
+endif
+
+override_dh_auto_clean:
+	rm -rf aptsmith-linux

@@ -1,0 +1,7 @@
+aptsmith (FULL_VERSION) stable; urgency=low
+
+  * Repackaged from upstream's static release build. The upstream
+    changelog is installed as /usr/share/doc/aptsmith/changelog.gz.
+
+  The complete upstream changelog lives at
+  https://github.com/dariogriffo/aptsmith/releases
